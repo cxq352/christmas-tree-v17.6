@@ -268,9 +268,12 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
 
         window.updateRotationSpeed=(v)=> { CONFIG.interaction.rotationSpeed = parseFloat(v); };
         
+        window.HINT_TEMP = { text: '', until: 0 };
+
         function refreshHint() {
             const hint = document.getElementById('gesture-hint');
             if (!hint) return;
+            if (window.HINT_TEMP && Date.now() < window.HINT_TEMP.until) { hint.innerText = window.HINT_TEMP.text; return; }
             const modeName = STATE.mode === 'TREE' ? '聚合 (圣诞树)' : (STATE.mode === 'SCATTER' ? '散开 (星云)' : '抓取照片');
             const tip = (typeof IS_MOBILE !== 'undefined' && IS_MOBILE) ? ' · 拖动旋转 / 双指缩放' : '';
             const cam = (typeof camHint === 'function') ? camHint() : '';
@@ -302,7 +305,8 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
                 setMode('FOCUS'); 
                 STATE.focusTarget=cp; 
             } else {
-                setMode('SCATTER');
+                // 以前这里会直接切到散开，是“莫名其妙散开”的主要原因；现在保持原状态
+                window.HINT_TEMP = { text: '附近没有可抓取的照片', until: Date.now() + 1500 };
             }
         };
         
@@ -546,7 +550,23 @@ window.addEventListener('keydown', (e) => {
         });
         function renderWebcamPreview(){const c=document.getElementById('webcam-canvas'),x=c.getContext('2d',{willReadFrequently:true});function d(){if(videoElement.readyState>=2)x.drawImage(videoElement,0,0,c.width,c.height);requestAnimationFrame(d)}d()}
         let lvt=-1,lastDetect=0;async function predictWebcam(){if(videoElement&&handLandmarker&&videoElement.readyState>=2&&videoElement.currentTime!==lvt){const now=performance.now();if(now-lastDetect>=(IS_MOBILE?70:33)){lastDetect=now;lvt=videoElement.currentTime;try{const r=handLandmarker.detectForVideo(videoElement,now);processGestures(r);refreshHint();document.getElementById('cam-status').classList.toggle('active',r.landmarks.length>0);}catch(e){console.warn(e);}}}requestAnimationFrame(predictWebcam);}
-        function processGestures(r){if(r.landmarks&&r.landmarks.length>0){STATE.hand.detected=true;const lm=r.landmarks[0];STATE.hand.x=(lm[9].x-0.5)*2;STATE.hand.y=(lm[9].y-0.5)*2;const thumb=lm[4],index=lm[8],wrist=lm[0],middle=lm[12];const pd=Math.hypot(thumb.x-index.x,thumb.y-index.y);const od=Math.hypot(middle.x-wrist.x,middle.y-wrist.y);if(STATE.mode==='FOCUS'){if(pd>0.1)setMode('SCATTER');return;}if(pd<0.05&&STATE.mode!=='FOCUS')triggerPhotoGrab();else if(od>0.4)setMode('SCATTER');else if(od<0.2)setMode('TREE');}else STATE.hand.detected=false;}
+        // ===== 原判定公式不变，外面只加一层轻量过滤（2帧确认 + 冷却）=====
+        let gIntent = '', gIntentN = 0, gLastSwitchAt = 0, gLastGrabAt = 0;
+        function processGestures(r){if(r.landmarks&&r.landmarks.length>0){STATE.hand.detected=true;const lm=r.landmarks[0];STATE.hand.x=(lm[9].x-0.5)*2;STATE.hand.y=(lm[9].y-0.5)*2;const thumb=lm[4],index=lm[8],wrist=lm[0],middle=lm[12];const pd=Math.hypot(thumb.x-index.x,thumb.y-index.y);const od=Math.hypot(middle.x-wrist.x,middle.y-wrist.y);
+            // —— 原始阈值，一个都没改 ——
+            let intent='NONE';
+            if(STATE.mode==='FOCUS'){ intent = (pd>0.1) ? 'SCATTER' : 'NONE'; }
+            else if(pd<0.05) intent='GRAB';
+            else if(od>0.4) intent='SCATTER';
+            else if(od<0.2) intent='TREE';
+            if(intent!==gIntent){ gIntent=intent; gIntentN=1; } else gIntentN++;
+            const now=performance.now();
+            if(gIntentN < 2 || intent==='NONE') return;
+            if(intent==='GRAB'){ if(now-gLastGrabAt > 1600){ gLastGrabAt=now; gIntentN=0; triggerPhotoGrab(); } return; }
+            if(now-gLastSwitchAt < 650) return;
+            if(intent==='SCATTER' && STATE.mode!=='SCATTER'){ gLastSwitchAt=now; gIntentN=0; setMode('SCATTER'); }
+            else if(intent==='TREE' && STATE.mode!=='TREE'){ gLastSwitchAt=now; gIntentN=0; setMode('TREE'); }
+        } else { STATE.hand.detected=false; gIntent=''; gIntentN=0; }}
 
         window.setupEvents=()=>{
             window.addEventListener('resize',()=>{camera.aspect=window.innerWidth/window.innerHeight;camera.updateProjectionMatrix();renderer.setSize(window.innerWidth,window.innerHeight);composer.setSize(window.innerWidth,window.innerHeight)});

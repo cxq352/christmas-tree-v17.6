@@ -268,12 +268,9 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
 
         window.updateRotationSpeed=(v)=> { CONFIG.interaction.rotationSpeed = parseFloat(v); };
         
-        window.HINT_TEMP = { text: '', until: 0 };
-
         function refreshHint() {
             const hint = document.getElementById('gesture-hint');
             if (!hint) return;
-            if (window.HINT_TEMP && Date.now() < window.HINT_TEMP.until) { hint.innerText = window.HINT_TEMP.text; return; }
             const modeName = STATE.mode === 'TREE' ? '聚合 (圣诞树)' : (STATE.mode === 'SCATTER' ? '散开 (星云)' : '抓取照片');
             const tip = (typeof IS_MOBILE !== 'undefined' && IS_MOBILE) ? ' · 拖动旋转 / 双指缩放' : '';
             const cam = (typeof camHint === 'function') ? camHint() : '';
@@ -290,14 +287,13 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
         window.triggerPhotoGrab=()=> { 
             let cp=null,md=Infinity; 
             STATE.focusType=Math.floor(Math.random()*4); 
-            const radius = CONFIG.interaction.grabRadius * 1.2;
             particleSystem.filter(p=>p.type==='PHOTO').forEach(p=>{ 
                 p.mesh.updateMatrixWorld(); 
                 const pos=new THREE.Vector3(); 
                 p.mesh.getWorldPosition(pos); 
                 const sp=pos.project(camera); 
                 const d=Math.hypot(sp.x,sp.y); 
-                if(sp.z>-1 && sp.z<1 && d<radius){
+                if(sp.z<1 && d<CONFIG.interaction.grabRadius){
                     if(d<md){md=d;cp=p.mesh;}
                 } 
             }); 
@@ -306,8 +302,7 @@ const DB_NAME = "GrandTreeDB_v17_Clean";
                 setMode('FOCUS'); 
                 STATE.focusTarget=cp; 
             } else {
-                window.HINT_TEMP = { text: '附近没有可抓取的照片，保持姿势再试或先上传照片', until: Date.now() + 1800 };
-                if (STATE.mode === 'FOCUS') setMode('SCATTER');
+                setMode('SCATTER');
             }
         };
         
@@ -551,80 +546,7 @@ window.addEventListener('keydown', (e) => {
         });
         function renderWebcamPreview(){const c=document.getElementById('webcam-canvas'),x=c.getContext('2d',{willReadFrequently:true});function d(){if(videoElement.readyState>=2)x.drawImage(videoElement,0,0,c.width,c.height);requestAnimationFrame(d)}d()}
         let lvt=-1,lastDetect=0;async function predictWebcam(){if(videoElement&&handLandmarker&&videoElement.readyState>=2&&videoElement.currentTime!==lvt){const now=performance.now();if(now-lastDetect>=(IS_MOBILE?70:33)){lastDetect=now;lvt=videoElement.currentTime;try{const r=handLandmarker.detectForVideo(videoElement,now);processGestures(r);refreshHint();document.getElementById('cam-status').classList.toggle('active',r.landmarks.length>0);}catch(e){console.warn(e);}}}requestAnimationFrame(predictWebcam);}
-        // ================= 手势识别引擎（严速版 v17.6-g） =================
-        const GH = {
-            confirmFrames: 7,      // 同一手势连续 7 帧(约230ms)才确认
-            cooldownMode: 1100,    // 形态切换后 1.1s 内不响应新手势
-            cooldownGrab: 2600,    // 抓图冷却
-            lossReset: 10,         // 手离开 10 帧后重置判定
-            pinchOn: 0.30,         // 捏合进入阈值(相对手掌尺寸)
-            pinchOff: 0.44,        // 捏合退出阈值(滞回，防抖)
-            openMin: 3,            // 张开：至少 3 指伸直
-            fistMax: 1             // 握拳：最多 1 指伸直
-        };
-        const gs = { cand:'', n:0, lastSwitch:0, lastGrab:0, lost:0, pinchActive:false, zoomRef:null, zoomTarget:null };
-
-        // 以手掌尺寸(手腕→中指根)为基准归一化，消除手离镜头远近的影响
-        function gMetrics(lm) {
-            const d = (a,b) => Math.hypot(a.x-b.x, a.y-b.y);
-            const palm = d(lm[0], lm[9]) || 1e-6;
-            const pinch = d(lm[4], lm[8]) / palm;
-            const ext = (tip,pip) => d(lm[tip],lm[0]) / (d(lm[pip],lm[0]) || 1e-6);
-            const open = [ext(8,6), ext(12,10), ext(16,14), ext(20,18)].filter(v => v > 1.55).length;
-            return { palm: palm, pinch: pinch, open: open, idxExt: ext(8,6) };
-        }
-
-        function gClassify(m) {
-            const pth = gs.pinchActive ? GH.pinchOff : GH.pinchOn;
-            if (m.pinch < pth && m.idxExt > 1.15) return 'PINCH'; // 拇指食指捏合（食指没完全卷起）→ 抓图
-            if (m.open >= GH.openMin) return 'OPEN';             // 张开手掌 → 散开
-            if (m.open <= GH.fistMax) return 'FIST';             // 握拳 → 聚合
-            return 'NEUTRAL';
-        }
-
-        function processGestures(r){
-            if(!(r.landmarks && r.landmarks.length>0)){
-                STATE.hand.detected=false; gs.lost++;
-                if(gs.lost > GH.lossReset){ gs.cand=''; gs.n=0; gs.pinchActive=false; gs.zoomRef=null; }
-                return;
-            }
-            gs.lost=0; STATE.hand.detected=true;
-            const lm=r.landmarks[0];
-            STATE.hand.x=(lm[9].x-0.5)*2; STATE.hand.y=(lm[9].y-0.5)*2;
-
-            const m=gMetrics(lm);
-            const g=gClassify(m);
-            gs.pinchActive = (g==='PINCH');
-            const now=performance.now();
-
-            // 候选手势投票（桌面约 33ms/帧，手机约 70ms/帧，确认时长分别约 200ms / 400ms）
-            const need = (typeof IS_MOBILE !== 'undefined' && IS_MOBILE) ? 5 : GH.confirmFrames;
-            if(g!==gs.cand){ gs.cand=g; gs.n=1; } else gs.n++;
-            const confirmed = gs.n >= need;
-
-            // 推拉缩放：手势明确稳定时，手掌靠近/远离镜头 = 放大/缩小（聚合、散开态都可用）
-            if(g==='OPEN' || g==='FIST'){
-                if(gs.zoomRef===null) gs.zoomRef=m.palm;
-                else {
-                    const ratio = m.palm/gs.zoomRef;
-                    if(ratio>1.08 || ratio<0.92){
-                        if(gs.zoomTarget===null && camera) gs.zoomTarget=camera.position.z;
-                        if(gs.zoomTarget!==null) gs.zoomTarget=Math.max(26, Math.min(88, gs.zoomTarget * Math.pow(ratio,-1.2)));
-                        gs.zoomRef=m.palm;
-                    }
-                }
-            } else gs.zoomRef=null;
-
-            if(!confirmed || g==='NEUTRAL') return;
-
-            if(g==='PINCH'){
-                if(now-gs.lastGrab > GH.cooldownGrab){ gs.lastGrab=now; gs.n=0; triggerPhotoGrab(); }
-                return;
-            }
-            if(now-gs.lastSwitch < GH.cooldownMode) return;
-            if(g==='FIST' && STATE.mode!=='TREE'){ gs.lastSwitch=now; gs.n=0; setMode('TREE'); }
-            else if(g==='OPEN' && STATE.mode!=='SCATTER'){ gs.lastSwitch=now; gs.n=0; setMode('SCATTER'); }
-        }
+        function processGestures(r){if(r.landmarks&&r.landmarks.length>0){STATE.hand.detected=true;const lm=r.landmarks[0];STATE.hand.x=(lm[9].x-0.5)*2;STATE.hand.y=(lm[9].y-0.5)*2;const thumb=lm[4],index=lm[8],wrist=lm[0],middle=lm[12];const pd=Math.hypot(thumb.x-index.x,thumb.y-index.y);const od=Math.hypot(middle.x-wrist.x,middle.y-wrist.y);if(STATE.mode==='FOCUS'){if(pd>0.1)setMode('SCATTER');return;}if(pd<0.05&&STATE.mode!=='FOCUS')triggerPhotoGrab();else if(od>0.4)setMode('SCATTER');else if(od<0.2)setMode('TREE');}else STATE.hand.detected=false;}
 
         window.setupEvents=()=>{
             window.addEventListener('resize',()=>{camera.aspect=window.innerWidth/window.innerHeight;camera.updateProjectionMatrix();renderer.setSize(window.innerWidth,window.innerHeight);composer.setSize(window.innerWidth,window.innerHeight)});
@@ -676,10 +598,6 @@ if(manualRotateState.x!==0||manualRotateState.y!==0){const s=CONFIG.interaction.
             else{if(STATE.mode==='TREE'){STATE.rotation.y+=0.3*dt;STATE.rotation.x+=(0-STATE.rotation.x)*2.0*dt;}else STATE.rotation.y+=0.1*dt;}
             
             mainGroup.rotation.y=STATE.rotation.y;mainGroup.rotation.x=STATE.rotation.x;
-            if(gs.zoomTarget!==null && camera){
-                camera.position.z += (gs.zoomTarget - camera.position.z) * Math.min(1, dt*7);
-                if(Math.abs(gs.zoomTarget - camera.position.z) < 0.06) camera.position.z = gs.zoomTarget;
-            }
             particleSystem.forEach(p=>p.update(dt,STATE.mode,STATE.focusTarget));
             composer.render();
         }
@@ -745,7 +663,7 @@ if(manualRotateState.x!==0||manualRotateState.y!==0){const s=CONFIG.interaction.
                     } else if (ptrs.size === 2) {
                         const a = [...ptrs.values()];
                         const d = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y);
-                        if (pinch && camera) { camera.position.z = Math.max(26, Math.min(88, camera.position.z - (d - pinch) * 0.22)); gs.zoomTarget = camera.position.z; }
+                        if (pinch && camera) camera.position.z = Math.max(26, Math.min(88, camera.position.z - (d - pinch) * 0.22));
                         pinch = d;
                     }
                 }, { passive: true });
